@@ -1048,6 +1048,36 @@ def test_a_cancelled_credit_note_is_kept_and_no_longer_counts(client, db_session
     assert _stock(db_session, product_id) == 100
 
 
+@pytest.mark.parametrize("place_of_supply", ["29", "27"])
+def test_final_return_after_middle_credit_note_cancellation(client, gst_seller, place_of_supply):
+    invoice = _sale(
+        client,
+        {"quantity": 3, "unit_price": "33.33", "gst_rate": 18},
+        place_of_supply=place_of_supply,
+        apply_round_off=True,
+    )
+    assert invoice["total_amount"] == 118
+
+    def return_one():
+        response = _note(client, invoice, quantity=1)
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    first, middle, last = [return_one() for _ in range(3)]
+    cancelled = client.post(f"/api/credit-notes/{middle['id']}/cancel")
+    assert cancelled.status_code == 200, cancelled.text
+    replacement = return_one()
+
+    active = (first, last, replacement)
+    assert replacement["total_amount"] == middle["total_amount"] == 39.34
+    assert sum(n["taxable_amount"] for n in active) == pytest.approx(
+        invoice["taxable_amount"] + invoice["round_off_amount"]
+    )
+    for field in ("cgst_amount", "sgst_amount", "igst_amount", "total_amount"):
+        assert sum(n[field] for n in active) == pytest.approx(invoice[field]), field
+    assert client.get(f"/api/invoices/{invoice['id']}").json()["credit_status"] == "fully_credited"
+
+
 def test_a_ledger_or_product_left_with_only_a_cancelled_note_cannot_be_deleted(client, db_session):
     """Editing the invoice to another party and product after cancelling its
     note leaves the note on the old ones. Deleting them is refused, not a 500."""
