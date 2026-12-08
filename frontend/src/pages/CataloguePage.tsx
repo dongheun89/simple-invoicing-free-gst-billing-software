@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Download, FileText, Plus, Upload } from 'lucide-react';
 import api, { getApiErrorMessage } from '../api/client';
@@ -172,9 +172,19 @@ export default function CataloguePage() {
     }
   }, [page, debouncedSearch, statusFilter, lowStock, serials, sortBy, sortOrder]);
 
+  /* A refetch after a save or delete asks for the next render's list rather
+     than calling loadData itself. The handler that awaited the request holds
+     the loadData of the render it started in, so a search typed (or a 300 ms
+     debounce that landed) while the request was out would be thrown away: the
+     stale filters went out last, won the guard above and replaced the search
+     results with the old filters' list (often the unfiltered first page),
+     under a box still showing the new search. Bumping this runs the effect
+     below with the filters on screen. */
+  const [reloadToken, reloadData] = useReducer((token: number) => token + 1, 0);
+
   useEffect(() => {
     void loadData();
-  }, [loadData]);
+  }, [loadData, reloadToken]);
 
   // The company profile only supplies the currency symbol and never changes
   // between pages, so it is fetched once rather than on every keystroke.
@@ -317,7 +327,7 @@ export default function CataloguePage() {
       const saved = await api.put<{ hsn_warning?: string | null }>(`/products/${editingId}/with-inventory`, parsed.value);
       setSuccess(`${editValues.name.trim()} saved.${saved.data.hsn_warning ? ` ${saved.data.hsn_warning}` : ''}`);
       cancelEdit();
-      await loadData();
+      reloadData();
     } catch (err) {
       // No answer at all: the app's standard line, not axios's "Network Error".
       setRowError(
@@ -335,7 +345,7 @@ export default function CataloguePage() {
     try {
       await api.delete(`/products/${target.id}`);
       setSuccess(`${target.name} deleted.`);
-      await loadData();
+      reloadData();
     } catch (err) {
       setError(getApiErrorMessage(err, 'Unable to delete this product'));
     }
@@ -611,12 +621,12 @@ export default function CataloguePage() {
           onCancel={(changed) => {
             setFormOpen(false);
             // The product saved before the stock step failed: the row has changed.
-            if (changed) void loadData();
+            if (changed) reloadData();
           }}
           onSaved={(message) => {
             setFormOpen(false);
             setSuccess(message);
-            void loadData();
+            reloadData();
           }}
           onNeedsSerialBackfill={(product, payload) => {
             setFormOpen(false);
@@ -636,7 +646,7 @@ export default function CataloguePage() {
           onAdjusted={(message) => {
             setAdjustRow(null);
             setSuccess(message);
-            void loadData();
+            reloadData();
           }}
         />
       ) : null}
@@ -671,7 +681,7 @@ export default function CataloguePage() {
           onSaved={() => {
             setBackfill(null);
             setSuccess('Serial tracking enabled.');
-            void loadData();
+            reloadData();
           }}
           onCancel={() => setBackfill(null)}
         />
@@ -683,7 +693,7 @@ export default function CataloguePage() {
           onSaved={(count) => {
             setBulkUpdateOpen(false);
             setSuccess(count === 1 ? '1 product updated.' : count + ' products updated.');
-            void loadData();
+            reloadData();
           }}
         />
       )}
@@ -693,7 +703,7 @@ export default function CataloguePage() {
           onClose={() => setImportOpen(false)}
           onImported={() => {
             setSuccess('Catalogue imported.');
-            void loadData();
+            reloadData();
           }}
         />
       ) : null}
