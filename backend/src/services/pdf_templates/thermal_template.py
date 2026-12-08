@@ -738,7 +738,11 @@ def thermal_quotation_doc(quotation, products, bank_accounts=(), *, today=None) 
     is_proforma = quotation.document_type == DOCUMENT_PROFORMA
     title = "Proforma Invoice" if is_proforma else "Quotation"
     currency = resolve_currency_code(quotation.company_currency_code)
-    interstate = _is_interstate_supply(quotation.company_gst, quotation.ledger_gst)
+    place_of_supply = getattr(quotation, "place_of_supply", None)
+    interstate = (
+        invoice_is_interstate(quotation) if place_of_supply
+        else _is_interstate_supply(quotation.company_gst, quotation.ledger_gst)
+    )
 
     mark = ""
     if quotation.status == STATUS_CANCELLED:
@@ -784,6 +788,7 @@ def thermal_quotation_doc(quotation, products, bank_accounts=(), *, today=None) 
             ("No.", quotation.quotation_number or ""),
             ("Date", _fmt_date(quotation.quotation_date)),
             ("Valid until", _fmt_date(quotation.valid_until)),
+            ("Place of supply", _place_of_supply(place_of_supply)),
         ],
         party_label="Proforma for" if is_proforma else "Quotation for",
         party_name=quotation.ledger_name or "",
