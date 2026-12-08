@@ -235,3 +235,48 @@ def test_the_share_page_and_pdf_print_it_with_igst(setup, monkeypatch):
     assert "IGST" in document.text
     assert "CGST" not in document.text
     reset_rate_limits()
+
+
+def _set_gstin(client, ledger, gst):
+    ok(client.put(f"/api/ledgers/{ledger['id']}", json={
+        "name": ledger["name"], "address": ledger["address"], "gst": gst,
+        "phone_number": ledger["phone_number"], "email": "", "website": "", "bank_name": "",
+        "branch_name": "", "account_name": "", "account_number": "", "ifsc_code": "",
+    }))
+
+
+def test_a_place_that_only_followed_the_gstin_follows_a_new_one(setup):
+    """Taken from the GSTIN, not picked: when the GSTIN moves state, Convert follows it and says so."""
+    client, _, product = setup
+    registered = create_ledger(client, "Registered Buyer", gst="27AADCB2230M1ZT")
+    quote = _quote(client, registered["id"], product["id"])
+    assert quote["place_of_supply"] == "27"
+    _set_gstin(client, registered, GST_KA)
+
+    draft = ok(client.get(f"/api/quotations/{quote['id']}/conversion-draft"))
+    assert draft["invoice"]["place_of_supply"] == "29"
+    assert "tax_split_changed" in {warning["code"] for warning in draft["warnings"]}
+
+
+def test_a_picked_place_stays_when_the_customer_gets_a_gstin(setup):
+    client, walk_in, product = setup
+    quote = _quote(client, walk_in["id"], product["id"], place_of_supply="29")
+    _set_gstin(client, walk_in, "27AADCB2230M1ZT")
+
+    draft = ok(client.get(f"/api/quotations/{quote['id']}/conversion-draft"))
+    assert draft["invoice"]["place_of_supply"] == "29"
+    assert "tax_split_changed" not in {warning["code"] for warning in draft["warnings"]}
+
+
+def test_a_default_home_state_follows_a_gstin_the_customer_gets_later(setup):
+    """Left at the shop's state for a customer with no GSTIN, then they register in Karnataka."""
+    client, walk_in, product = setup
+    quote = _quote(client, walk_in["id"], product["id"])
+    assert quote["place_of_supply"] == "27"
+    _set_gstin(client, walk_in, GST_KA)
+
+    draft = ok(client.get(f"/api/quotations/{quote['id']}/conversion-draft"))
+    assert draft["invoice"]["place_of_supply"] == "29"
+    assert "tax_split_changed" in {warning["code"] for warning in draft["warnings"]}
+    invoice = ok(client.post(f"/api/quotations/{quote['id']}/convert", json=draft["invoice"]))
+    assert invoice["igst_amount"] == 180

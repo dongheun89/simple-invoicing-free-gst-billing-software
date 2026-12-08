@@ -766,11 +766,28 @@ def _draft_warnings(
     return warnings
 
 
+def _carried_place_of_supply(quotation: Quotation, company_gst: str | None, ledger_gst: str | None) -> str | None:
+    """The quote's place of supply as the invoice takes it (#1583), or None if it has none.
+
+    A place that was only the default when the quote was written (the customer's GSTIN
+    state, or the shop's own for a customer with no GSTIN) follows the default still: if
+    a GSTIN has changed since, the invoice takes today's default and the draft says the
+    tax heads changed, as it did before quotes kept a place. Any other state was picked
+    on purpose, so it is kept.
+    """
+    if not (company_gst or "").strip() or not quotation.place_of_supply:
+        return None
+    was_default = default_place_of_supply(quotation.company_gst, quotation.ledger_gst)
+    if quotation.place_of_supply == was_default:
+        return default_place_of_supply(company_gst, ledger_gst) or quotation.place_of_supply
+    return quotation.place_of_supply
+
+
 def _draft_place_of_supply(quotation: Quotation, company_gst: str | None, ledger_gst: str | None) -> str | None:
     """Where the invoice is taken to go: the quote's own place of supply, else the default."""
     if not (company_gst or "").strip():
         return None
-    return quotation.place_of_supply or default_place_of_supply(company_gst, ledger_gst)
+    return _carried_place_of_supply(quotation, company_gst, ledger_gst) or default_place_of_supply(company_gst, ledger_gst)
 
 
 def _usable_shipping_address_id(db: Session, quotation: Quotation, company_id: int) -> int | None:
@@ -818,7 +835,9 @@ def build_conversion_draft(db: Session, quotation: Quotation, *, company: Compan
         invoice_date=today,
         # The quote's own (#1583). None on one saved before it: the composer then
         # starts where a new bill for this customer would, and says if the heads change.
-        place_of_supply=quotation.place_of_supply,
+        place_of_supply=_carried_place_of_supply(
+            quotation, company.gst, quotation.ledger.gst if quotation.ledger else None
+        ),
         reference_notes=reference,
         tax_inclusive=quotation.tax_inclusive,
         apply_round_off=quotation.apply_round_off,
@@ -884,12 +903,10 @@ def convert_quotation(
     _require_same_version(quotation, payload.quotation_updated_at)
     # A caller that wrote the invoice itself and said nothing of the place of supply
     # gets the quote's, as the draft would have given it, for the same customer (#1583).
-    if (
-        "place_of_supply" not in payload.model_fields_set
-        and quotation.place_of_supply
-        and payload.ledger_id == quotation.ledger_id
-    ):
-        payload = payload.model_copy(update={"place_of_supply": quotation.place_of_supply})
+    if "place_of_supply" not in payload.model_fields_set and payload.ledger_id == quotation.ledger_id:
+        carried = _carried_place_of_supply(quotation, company.gst, quotation.ledger.gst if quotation.ledger else None)
+        if carried:
+            payload = payload.model_copy(update={"place_of_supply": carried})
 
     invoice, warnings = create_invoice_record(
         db,
