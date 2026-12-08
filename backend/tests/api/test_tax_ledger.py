@@ -875,6 +875,48 @@ def test_gstr1_export_groups_missing_hsn_by_product_and_bill(db_session):
     assert "item(s) #" not in exc_info.value.detail
 
 
+def test_gstr1_csv_export_refuses_a_missing_hsn_and_names_the_product(db_session):
+    user, ledger = _seed_basics(db_session)
+    product = _add_product(db_session, "Basmati Rice 5kg", "RICE-5KG")
+    for number in ("INV-2026-006", "INV-2026-008"):
+        _add_invoice_with_item(
+            db_session, ledger, user, voucher_type="sales", invoice_number=number,
+            when=datetime(2026, 11, 10), gst_rate=18, taxable_amount=100,
+            cgst_amount=9, sgst_amount=9, igst_amount=0, product_id=product.id,
+        ).items[0].hsn_sac = None
+    db_session.commit()
+    company = _make_company(gst="29TESTT1234X1ZE")
+    period = {"from_date": date(2026, 11, 1), "to_date": date(2026, 11, 30)}
+
+    with pytest.raises(HTTPException) as csv_error:
+        gstr1_export_csv(db=db_session, _=user, active_company=company, **period)
+    with pytest.raises(HTTPException) as json_error:
+        gstr1_export_json(db=db_session, _=user, active_company=company, **period)
+
+    assert csv_error.value.status_code == 400
+    assert "Add the HSN/SAC code to these items: Basmati Rice 5kg (INV-2026-006, INV-2026-008)." in csv_error.value.detail
+    assert csv_error.value.detail == json_error.value.detail
+
+
+def test_gstr1_csv_export_still_works_when_every_line_has_an_hsn(db_session):
+    user, ledger = _seed_basics(db_session)
+    product = _add_product(db_session, "Basmati Rice 5kg", "RICE-5KG")
+    _add_invoice_with_item(
+        db_session, ledger, user, voucher_type="sales", invoice_number="INV-2026-006",
+        when=datetime(2026, 11, 10), gst_rate=18, taxable_amount=100,
+        cgst_amount=9, sgst_amount=9, igst_amount=0, product_id=product.id,
+    ).items[0].hsn_sac = "84713010"
+    db_session.commit()
+
+    response = gstr1_export_csv(
+        from_date=date(2026, 11, 1), to_date=date(2026, 11, 30),
+        db=db_session, _=user, active_company=_make_company(gst="29TESTT1234X1ZE"),
+    )
+
+    assert response.status_code == 200
+    assert "84713010" in _read_stream(response).decode("utf-8-sig")
+
+
 def test_gstr1_export_caps_missing_hsn_products_at_five(db_session):
     user, ledger = _seed_basics(db_session)
     product = _add_product(db_session, "Product 1", "SKU-1")
