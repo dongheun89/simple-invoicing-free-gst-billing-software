@@ -196,6 +196,36 @@ test.describe('Catalogue', () => {
     await expect(catalogueRow(page, otherSku)).toBeVisible();
   });
 
+  test('after a quick edit is saved and the list reloads, focus is on that row\'s price button', async ({
+    authedPage: page,
+  }) => {
+    await clickNavLink(page, '/catalogue');
+    const sku = uniqueSku();
+    const name = `Focus Back ${sku}`;
+    await createProduct(page, { sku, name, price: '100', gstRate: '12' });
+    await catalogueSearch(page).fill(sku);
+    await expect(page.locator('tr.catalogue-row')).toHaveCount(1, { timeout: EXPECT_TIMEOUT_MS });
+    await catalogueRow(page, sku).getByRole('button', { name: `Quick edit ${name}` }).click();
+
+    const reloaded = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        response.url().includes('/products/with-inventory?page='),
+    );
+    const editing = page.locator('tr.catalogue-row--editing');
+    await editing.getByLabel('Selling price').fill('120');
+    await editing.getByRole('button', { name: 'Save' }).click();
+    await expectSuccess(page, `${name} saved.`);
+    await reloaded;
+
+    // Focus is set once the reload has finished, on the row that is now on
+    // screen, not before the list is swapped.
+    const priceButton = catalogueRow(page, sku).getByRole('button', { name: `Edit selling price for ${name}` });
+    await expect(priceButton).toBeFocused({ timeout: EXPECT_TIMEOUT_MS });
+    await expect(page.getByText('Loading the catalogue...')).toHaveCount(0);
+    await expect(priceButton).toBeFocused();
+  });
+
   test('cancelling a quick edit discards the change', async ({ authedPage: page }) => {
     await clickNavLink(page, '/catalogue');
     const sku = uniqueSku();

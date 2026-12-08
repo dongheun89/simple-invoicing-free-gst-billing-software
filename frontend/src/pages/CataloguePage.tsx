@@ -87,6 +87,8 @@ export default function CataloguePage() {
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
+  // A refetch after a change: the rows on screen stay until the new ones arrive.
+  const [refreshing, setRefreshing] = useState(false);
   const [company, setCompany] = useState<CompanyProfile | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -129,10 +131,15 @@ export default function CataloguePage() {
   const statusFilter = view === 'inactive' ? 'inactive' : '';
   const lowStock = view === 'low';
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (keepRows = false) => {
     const requestId = latestRequest.current + 1;
     latestRequest.current = requestId;
-    setLoading(true);
+    if (keepRows) {
+      setRefreshing(true);
+    } else {
+      setRefreshing(false);
+      setLoading(true);
+    }
 
     try {
       const response = await api.get<PaginatedCatalogue>('/products/with-inventory', {
@@ -168,7 +175,10 @@ export default function CataloguePage() {
       setLoadFailed(true);
       setError(getApiErrorMessage(err, 'Unable to load the catalogue'));
     } finally {
-      if (latestRequest.current === requestId) setLoading(false);
+      if (latestRequest.current === requestId) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [page, debouncedSearch, statusFilter, lowStock, serials, sortBy, sortOrder]);
 
@@ -180,10 +190,20 @@ export default function CataloguePage() {
      results with the old filters' list (often the unfiltered first page),
      under a box still showing the new search. Bumping this runs the effect
      below with the filters on screen. */
-  const [reloadToken, reloadData] = useReducer((token: number) => token + 1, 0);
+  const [reloadToken, bumpReload] = useReducer((token: number) => token + 1, 0);
+  /* A reload after a change keeps the old rows on screen (no skeleton swap, so
+     no flash and no jump to the top); a filter change still shows the skeleton. */
+  const keepRowsOnReload = useRef(false);
+  const reloadData = useCallback(() => {
+    keepRowsOnReload.current = true;
+    setRefreshing(true);
+    bumpReload();
+  }, []);
 
   useEffect(() => {
-    void loadData();
+    const keepRows = keepRowsOnReload.current;
+    keepRowsOnReload.current = false;
+    void loadData(keepRows);
   }, [loadData, reloadToken]);
 
   // The company profile only supplies the currency symbol and never changes
@@ -565,6 +585,7 @@ export default function CataloguePage() {
               <CatalogueTable
                 rows={rows}
                 loading={loading}
+                refreshing={refreshing}
                 currencyCode={currencyCode}
                 sortBy={sortBy}
                 sortOrder={sortOrder}
